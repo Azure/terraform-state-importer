@@ -118,17 +118,40 @@ func (planClient *PlanClient) getCurrentSubscriptionID() string {
 func (planClient *PlanClient) readResourcesFromPlan(plan map[string]any) []*types.PlanResource {
 	resources := []*types.PlanResource{}
 
-	for _, resource := range plan["resource_changes"].([]any) {
-		resourceChange := resource.(map[string]any)
+	resourceChanges, ok := plan["resource_changes"].([]any)
+	if !ok {
+		planClient.Logger.Warnf("Plan has no resource_changes list; no resources to import")
+		return planClient.mapPropertiesAndNames(resources)
+	}
 
-		mode := resourceChange["mode"].(string)
+	for _, resource := range resourceChanges {
+		resourceChange, ok := resource.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		mode, _ := resourceChange["mode"].(string)
 		if mode != "managed" {
 			planClient.Logger.Tracef("Skipping resource with mode %s", mode)
 			continue
 		}
 
+		change, ok := resourceChange["change"].(map[string]any)
+		if !ok {
+			planClient.Logger.Tracef("Skipping resource without change object: %v", resourceChange["address"])
+			continue
+		}
+
+		// A delete (or a resource with no planned values) has a null "after" object.
+		after, ok := change["after"].(map[string]any)
+		if !ok {
+			planClient.Logger.Tracef("Skipping resource without planned values: %v", resourceChange["address"])
+			continue
+		}
+		afterUnknown, _ := change["after_unknown"].(map[string]any)
+
 		resource := types.PlanResource{}
-		resource.Address = resourceChange["address"].(string)
+		resource.Address, _ = resourceChange["address"].(string)
 
 		shouldIgnore := false
 		for _, pattern := range planClient.IgnoreResourceTypePatterns {
@@ -147,14 +170,14 @@ func (planClient *PlanClient) readResourcesFromPlan(plan map[string]any) []*type
 			continue
 		}
 
-		resource.Type = resourceChange["type"].(string)
-		resource.Name = resourceChange["name"].(string)
+		resource.Type, _ = resourceChange["type"].(string)
+		resource.Name, _ = resourceChange["name"].(string)
 
-		resource.Properties = resourceChange["change"].(map[string]any)["after"].(map[string]any)
+		resource.Properties = after
 		resource.Properties["meta.type"] = resource.Type
 		resource.Properties["meta.name"] = resource.Name
 		resource.Properties["meta.address"] = resource.Address
-		resource.PropertiesCalculated = resourceChange["change"].(map[string]any)["after_unknown"].(map[string]any)
+		resource.PropertiesCalculated = afterUnknown
 
 		if resource.Type == "azapi_resource" {
 			if subType, ok := resource.Properties["type"]; ok {
